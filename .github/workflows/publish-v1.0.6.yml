@@ -1,0 +1,156 @@
+name: Publish verified NoHat v1.0.6
+
+on:
+  push:
+    branches: ['release/publish-v1.0.6']
+    paths: ['.github/workflows/publish-v1.0.6.yml']
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: nohat-publish-v1.0.6
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_PROMPT_DISABLED: '1'
+    steps:
+      - name: Verify CI artifacts and publish
+        shell: python
+        run: |
+          import hashlib
+          import io
+          import json
+          import os
+          import subprocess
+          import time
+          import zipfile
+          from pathlib import Path
+
+          repo = "half-drop/do-not-render-the-helmet"
+          assert os.environ["GITHUB_REPOSITORY"] == repo
+          tag = "v1.0.6"
+          commit = "73d7859c33f8e00622e8031723fba869f65b2598"
+          run_id = 48518445940
+          artifact_id = 16388868742
+          archive_digest = "59b05fa17766256937d524cf5c60ba96b2d1650a025e1ca03cc4818735906c75"
+          title = "Do Not Render the Helmet 1.0.6 | Minecraft 26.4"
+          notes = "\n".join([
+              "## 更新内容",
+              "",
+              "- 新增 Minecraft 26.4 Fabric 支持，保留 1.21.11、26.2、26.3 的独立安装包。",
+              "- 默认仅隐藏玩家头盔栏装备的外观，不改变装备或属性；可以在按键绑定中设定切换键。",
+              "",
+              "## 安装",
+              "",
+              "选一个文件名与游戏版本对应的 JAR 放入 mods 文件夹，并安装对应版本的 Fabric API。26.4 需要 Java 25 和 Fabric Loader 0.20.1 或更新版本。",
+              "",
+              "## 验证",
+              "",
+              "四个 JAR 来自相同提交的成功构建，已检查包内元数据和 SHA-256。26.4 安装包通过离线 Fabric 客户端入口与四个 Mixin 检查；未实测进世界后的画面和实体快捷键。",
+              "校验值见 SHA256SUMS.txt。",
+          ])
+
+          def gh(*args):
+              p = subprocess.run(["gh", *args], capture_output=True)
+              if p.returncode:
+                  raise RuntimeError(f"gh {args[0]} failed: {p.stderr.decode(errors='replace')}")
+              return p.stdout
+
+          def api(path, *args):
+              return json.loads(gh("api", "-H", "Cache-Control: no-cache", f"repos/{repo}/{path}", *args))
+
+          def sha256(value):
+              return hashlib.sha256(value).hexdigest()
+
+          def eventually(read, ready):
+              for delay in (0, 1, 2, 4, 8, 16):
+                  if delay:
+                      time.sleep(delay)
+                  found = read()
+                  if ready(found):
+                      return found
+              raise RuntimeError("GitHub state did not become visible after bounded retries")
+
+          run = api(f"actions/runs/{run_id}")
+          assert run["status"] == "completed" and run["conclusion"] == "success" and run["head_sha"] == commit
+          artifact = api(f"actions/artifacts/{artifact_id}")
+          assert artifact["name"] == "mod-jars" and not artifact["expired"]
+          assert artifact["workflow_run"]["id"] == run_id and artifact["workflow_run"]["head_sha"] == commit
+          archive = gh("api", f"repos/{repo}/actions/artifacts/{artifact_id}/zip")
+          assert sha256(archive) == archive_digest
+          output = Path("release-files")
+          output.mkdir()
+          targets = {"1.21.11": 21, "26.2": 25, "26.3": 25, "26.4": 25}
+          expected = {f"do-not-render-the-helmet-{mc}-1.0.6.jar": (mc, java) for mc, java in targets.items()}
+          checksums = {}
+          with zipfile.ZipFile(io.BytesIO(archive)) as z:
+              for path in z.namelist():
+                  name = Path(path).name
+                  if name not in expected:
+                      continue
+                  assert name not in checksums
+                  data = z.read(path)
+                  with zipfile.ZipFile(io.BytesIO(data)) as jar:
+                      metadata = json.loads(jar.read("fabric.mod.json"))
+                      mc, java = expected[name]
+                      assert metadata["id"] == "nohat" and metadata["environment"] == "client"
+                      assert metadata["version"] == "1.0.6" and metadata["depends"]["minecraft"] == mc
+                      assert metadata["depends"]["java"] == f">={java}"
+                  (output / name).write_bytes(data)
+                  checksums[name] = sha256(data)
+          assert set(checksums) == set(expected), "Missing installable JAR"
+          checks = "".join(f"{value}  {name}\n" for name, value in sorted(checksums.items())).encode()
+          (output / "SHA256SUMS.txt").write_bytes(checks)
+          checksums["SHA256SUMS.txt"] = sha256(checks)
+
+          def refs():
+              return [r for r in api(f"git/matching-refs/tags/{tag}") if r["ref"] == f"refs/tags/{tag}"]
+
+          found = refs()
+          if not found:
+              api("git/refs", "--method", "POST", "-f", f"ref=refs/tags/{tag}", "-f", f"sha={commit}")
+              found = eventually(refs, bool)
+          assert len(found) == 1 and found[0]["object"]["type"] == "commit"
+          assert found[0]["object"]["sha"] == commit, "Tag points at a different commit"
+
+          releases = [r for r in api("releases?per_page=100") if r["tag_name"] == tag]
+          assert len(releases) <= 1
+          if not releases:
+              payload = Path("release.json")
+              payload.write_text(json.dumps({"tag_name": tag, "target_commitish": commit,
+                                             "name": title, "body": notes, "draft": True}), encoding="utf-8")
+              release = api("releases", "--method", "POST", "--input", str(payload))
+          else:
+              release = releases[0]
+              assert release["name"] == title
+          release_id = release["id"]
+
+          def list_assets():
+              return {a["name"]: a for a in api(f"releases/{release_id}/assets?per_page=100")}
+
+          existing = list_assets()
+          assert set(existing) <= set(checksums)
+          missing = set(checksums) - set(existing)
+          if missing:
+              assert release["draft"], "Refusing to change an already-published incomplete release"
+              gh("release", "upload", tag, "--repo", repo, *[str(output / name) for name in sorted(missing)])
+          assets = eventually(list_assets,
+                              lambda items: set(items) == set(checksums)
+                              and all(item["state"] == "uploaded" for item in items.values()))
+          for name, asset in assets.items():
+              data = gh("api", "-H", "Accept: application/octet-stream", f"repos/{repo}/releases/assets/{asset['id']}")
+              assert sha256(data) == checksums[name], f"Remote checksum mismatch: {name}"
+          if release["draft"]:
+              gh("release", "edit", tag, "--repo", repo, "--draft=false", "--latest")
+          published = eventually(lambda: api(f"releases/{release_id}"),
+                                 lambda item: not item["draft"] and bool(item["published_at"]))
+          assert not published["prerelease"] and published["tag_name"] == tag
+          assert refs()[0]["object"]["sha"] == commit
+          print(f"Published {published['html_url']} from {commit}; verified four JARs and SHA256SUMS.txt.")
