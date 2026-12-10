@@ -1,0 +1,27 @@
+plugins {
+    id 'net.fabricmc.fabric-loom'
+}
+
+base { archivesName = 'do-not-render-the-helmet-26.4' }
+
+dependencies {
+    minecraft 'com.mojang:minecraft:26.4'
+    implementation 'net.fabricmc:fabric-loader:0.20.1'
+    implementation 'net.fabricmc.fabric-api:fabric-api:0.169.3+26.4'
+}
+
+processResources {
+    inputs.property 'version', project.version
+    filesMatching('fabric.mod.json') {
+        expand([version: project.version]) {
+            escapeBackslash = true
+        }
+    }
+}
+
+tasks.withType(JavaCompile).configureEach { options.release = 25 }
+java {
+    sourceCompatibility = JavaVersion.VERSION_25
+    targetCompatibility = JavaVersion.VERSION_25
+    withSourcesJar()
+}
