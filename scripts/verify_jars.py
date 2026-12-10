@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-TARGETS = {"1.21.11": 21, "26.2": 25, "26.3": 25}
+TARGETS = {"1.21.11": 21, "26.2": 25, "26.3": 25, "26.4": 25}
 
 
 def main() -> None:

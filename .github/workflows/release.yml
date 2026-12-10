@@ -33,3 +33,4 @@ jobs:
             mc1.21.11/build/libs/do-not-render-the-helmet-1.21.11-${{ steps.version.outputs.version }}.jar
             mc26.2/build/libs/do-not-render-the-helmet-26.2-${{ steps.version.outputs.version }}.jar
             mc26.3/build/libs/do-not-render-the-helmet-26.3-${{ steps.version.outputs.version }}.jar
+            mc26.4/build/libs/do-not-render-the-helmet-26.4-${{ steps.version.outputs.version }}.jar
